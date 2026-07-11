@@ -3,14 +3,23 @@
 
 #include "Version.mqh"
 #include "Engine.mqh"
-#include "../Config/Inputs.mqh"
+
+#include "../Config/Config.mqh"
+#include "../Config/ConfigValidator.mqh"
+#include "../Config/EnvironmentValidator.mqh"
+
 #include "../Logging/Logger.mqh"
 
 class CApplication
 {
 private:
-   CEngine m_engine;
-   CLogger m_logger;
+   CEngine                 m_engine;
+   CLogger                 m_logger;
+   CConfig                 m_config;
+   CConfigValidator        m_config_validator;
+   CEnvironmentValidator   m_environment_validator;
+
+   SILTEEnvironmentState   m_environment;
 
    bool m_initialized;
 
@@ -22,75 +31,111 @@ public:
 
    int Initialize()
    {
-      if(!ValidateInputs())
+      string error_message = "";
+
+      // ---------------------------------------------------------
+      // Stage 1: Load immutable MT5 inputs into runtime config
+      // ---------------------------------------------------------
+
+      m_config.Load();
+
+      // ---------------------------------------------------------
+      // Stage 2: Validate configuration before logger startup
+      // ---------------------------------------------------------
+
+      if(!m_config_validator.Validate(
+         m_config,
+         error_message
+      ))
       {
-         Print("[APPLICATION][ERROR] Input validation failed.");
+         Print(
+            "[CONFIG][CRITICAL] ",
+            error_message
+         );
 
          return INIT_PARAMETERS_INCORRECT;
       }
 
-      if(!InpEnableEA)
+      if(!m_config.EAEnabled())
       {
-         Print("[APPLICATION][ERROR] EA disabled by configuration.");
+         Print(
+            "[APPLICATION][ERROR] ",
+            "EA disabled by runtime configuration."
+         );
 
          return INIT_FAILED;
       }
+
+      // ---------------------------------------------------------
+      // Stage 3: Start logging subsystem
+      // ---------------------------------------------------------
 
       if(!m_logger.Initialize(
-         InpMinimumLogLevel,
-         InpConsoleLogging,
-         InpFileLogging,
-         InpLogFileName
+         m_config.MinimumLogLevel(),
+         m_config.ConsoleLogging(),
+         m_config.FileLogging(),
+         m_config.LogFileName()
       ))
       {
-         Print("[APPLICATION][ERROR] Logger initialization failed.");
+         Print(
+            "[APPLICATION][CRITICAL] ",
+            "Logger initialization failed."
+         );
 
          return INIT_FAILED;
       }
 
-      m_logger.Info(
-         "APPLICATION",
-         "=================================================="
+      LogApplicationHeader();
+
+      // ---------------------------------------------------------
+      // Stage 4: Inspect terminal/account/symbol environment
+      // ---------------------------------------------------------
+
+      m_environment_validator.Inspect(
+         m_environment
       );
 
-      m_logger.Info(
-         "APPLICATION",
-         ILTEProductVersion()
-      );
+      LogEnvironmentState();
 
-      m_logger.Info(
-         "APPLICATION",
-         "Application initialization started."
-      );
+      if(!m_environment_validator.Validate(
+         m_environment,
+         error_message
+      ))
+      {
+         m_logger.Critical(
+            "ENVIRONMENT",
+            error_message
+         );
 
-      m_logger.Info(
-         "APPLICATION",
-         "Symbol: " + _Symbol
-      );
+         m_logger.Shutdown();
 
-      m_logger.Info(
-         "APPLICATION",
-         "Timeframe: " + EnumToString(_Period)
-      );
+         return INIT_FAILED;
+      }
 
-      m_logger.Debug(
-         "APPLICATION",
-         "Magic number: " +
-         IntegerToString(InpMagicNumber)
-      );
+      if(
+         !m_environment_validator.TradingAvailable(
+            m_environment
+         )
+      )
+      {
+         m_logger.Warning(
+            "ENVIRONMENT",
+            "Trading is not fully available. "
+            "Signal processing may continue, "
+            "but execution must remain blocked."
+         );
+      }
+      else
+      {
+         m_logger.Info(
+            "ENVIRONMENT",
+            "Automated trading capability is available."
+         );
+      }
 
-      m_logger.Debug(
-         "APPLICATION",
-         "Configured risk: " +
-         DoubleToString(InpRiskPercent, 2) +
-         "%"
-      );
-
-      m_logger.Debug(
-         "APPLICATION",
-         "Configured reward/risk: 1:" +
-         DoubleToString(InpRewardRisk, 2)
-      );
+      // ---------------------------------------------------------
+      // Stage 5: Initialize engine
+      // ---------------------------------------------------------
 
       if(!m_engine.Initialize())
       {
@@ -125,7 +170,7 @@ public:
          return;
 
       m_engine.Update(
-         InpProcessNewBarOnly
+         m_config.ProcessNewBarOnly()
       );
    }
 
@@ -171,47 +216,150 @@ public:
    }
 
 private:
-   bool ValidateInputs()
+   void LogApplicationHeader()
    {
-      if(InpMagicNumber <= 0)
-      {
-         Print(
-            "[CONFIG][ERROR] Magic number must be greater than zero."
-         );
+      m_logger.Info(
+         "APPLICATION",
+         "=================================================="
+      );
 
-         return false;
-      }
+      m_logger.Info(
+         "APPLICATION",
+         ILTEProductVersion()
+      );
 
-      if(InpRiskPercent <= 0.0 ||
-         InpRiskPercent > 100.0)
-      {
-         Print(
-            "[CONFIG][ERROR] Risk percent must be > 0 and <= 100."
-         );
+      m_logger.Info(
+         "APPLICATION",
+         "Application initialization started."
+      );
 
-         return false;
-      }
+      m_logger.Info(
+         "APPLICATION",
+         "Symbol: " + _Symbol
+      );
 
-      if(InpRewardRisk <= 0.0)
-      {
-         Print(
-            "[CONFIG][ERROR] Reward/Risk must be greater than zero."
-         );
+      m_logger.Info(
+         "APPLICATION",
+         "Timeframe: " + EnumToString(_Period)
+      );
 
-         return false;
-      }
+      m_logger.Debug(
+         "CONFIG",
+         "Magic number: " +
+         IntegerToString(
+            m_config.MagicNumber()
+         )
+      );
 
-      if(InpFileLogging &&
-         InpLogFileName == "")
-      {
-         Print(
-            "[CONFIG][ERROR] Log file name cannot be empty."
-         );
+      m_logger.Debug(
+         "CONFIG",
+         "Risk percent: " +
+         DoubleToString(
+            m_config.RiskPercent(),
+            2
+         ) +
+         "%"
+      );
 
-         return false;
-      }
+      m_logger.Debug(
+         "CONFIG",
+         "Reward/Risk: 1:" +
+         DoubleToString(
+            m_config.RewardRisk(),
+            2
+         )
+      );
 
-      return true;
+      m_logger.Debug(
+         "CONFIG",
+         "Process new bar only: " +
+         BoolToText(
+            m_config.ProcessNewBarOnly()
+         )
+      );
+
+      m_logger.Debug(
+         "CONFIG",
+         "Debug mode: " +
+         BoolToText(
+            m_config.DebugMode()
+         )
+      );
+   }
+
+   void LogEnvironmentState()
+   {
+      m_logger.Info(
+         "ENVIRONMENT",
+         "Terminal build: " +
+         IntegerToString(
+            m_environment.terminal_build
+         )
+      );
+
+      m_logger.Info(
+         "ENVIRONMENT",
+         "Account leverage: 1:" +
+         IntegerToString(
+            m_environment.account_leverage
+         )
+      );
+
+      m_logger.Debug(
+         "ENVIRONMENT",
+         "Terminal connected: " +
+         BoolToText(
+            m_environment.terminal_connected
+         )
+      );
+
+      m_logger.Debug(
+         "ENVIRONMENT",
+         "Terminal trade allowed: " +
+         BoolToText(
+            m_environment.terminal_trade_allowed
+         )
+      );
+
+      m_logger.Debug(
+         "ENVIRONMENT",
+         "Account trade allowed: " +
+         BoolToText(
+            m_environment.account_trade_allowed
+         )
+      );
+
+      m_logger.Debug(
+         "ENVIRONMENT",
+         "Expert trade allowed: " +
+         BoolToText(
+            m_environment.expert_trade_allowed
+         )
+      );
+
+      m_logger.Debug(
+         "ENVIRONMENT",
+         "Symbol selected: " +
+         BoolToText(
+            m_environment.symbol_selected
+         )
+      );
+
+      m_logger.Debug(
+         "ENVIRONMENT",
+         "Symbol synchronized: " +
+         BoolToText(
+            m_environment.symbol_synchronized
+         )
+      );
+   }
+
+   string BoolToText(const bool value)
+   {
+      if(value)
+         return "true";
+
+      return "false";
    }
 };
 
