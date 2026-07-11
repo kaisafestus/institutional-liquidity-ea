@@ -1,6 +1,8 @@
 #ifndef ILTE_CONFIG_TYPES_MQH
 #define ILTE_CONFIG_TYPES_MQH
 
+#include "../Logging/LogLevel.mqh"
+
 struct SILTEGeneralConfig
 {
    long magic_number;
