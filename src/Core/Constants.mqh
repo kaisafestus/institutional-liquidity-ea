@@ -1,0 +1,9 @@
+#ifndef ILTE_CONSTANTS_MQH
+#define ILTE_CONSTANTS_MQH
+
+#define ILTE_DEFAULT_MAGIC_NUMBER 26071101
+#define ILTE_INVALID_PRICE        0.0
+#define ILTE_INVALID_INDEX        -1
+#define ILTE_DEFAULT_RR           3.0
+
+#endif
